@@ -374,17 +374,14 @@ def _eval_variant_marker(
     environment: Mapping[str, str | AbstractSet[str]],
     key: str,
 ) -> bool:
-    operation = op.serialize()
     value = _lookup_environment(environment, key)
-    if (
-        key == "variant_label"
-        and isinstance(value, str)
-        and operation in ("==", "!=")
-        and isinstance(lhs, Variable) != isinstance(rhs, Variable)
-    ):
-        literal = rhs.value if isinstance(lhs, Variable) else lhs.value
-        return (value == literal) == (operation == "==")
+    if key == "variant_label" and isinstance(value, str):
+        if isinstance(lhs, Variable) and isinstance(rhs, Value):
+            return _eval_op(value, op, rhs.value, key=key)
+        if isinstance(lhs, Value) and isinstance(rhs, Variable):
+            return _eval_op(lhs.value, op, value, key=key)
 
+    operation = op.serialize()
     if (
         key in _VARIANT_SET_MARKERS
         and isinstance(value, AbstractSet)

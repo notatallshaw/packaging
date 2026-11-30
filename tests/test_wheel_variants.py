@@ -128,7 +128,21 @@ def test_variant_markers_require_explicit_context() -> None:
             {"variant_features": {"cpu::level"}}
         )
     with pytest.raises(UndefinedComparison):
-        Marker('variant_label in "null"').evaluate({"variant_label": "null"})
+        Marker('variant_label ~= "null"').evaluate({"variant_label": "null"})
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        '"fast" in variant_label',
+        'variant_label in "gpu_fast gpu_slow"',
+        '"slow" not in variant_label',
+        'variant_label not in "cpu"',
+    ],
+)
+def test_variant_label_uses_string_membership(expression: str) -> None:
+    marker = Marker(expression)
+    assert marker.evaluate({"variant_label": "gpu_fast"})
 
 
 def test_pylock_preserves_metadata_and_selects_by_capabilities() -> None:
