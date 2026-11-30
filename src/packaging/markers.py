@@ -60,6 +60,8 @@ Valid values for the ``context`` passed to :meth:`Marker.evaluate` are:
 """
 
 MARKERS_ALLOWING_SET = {"extras", "dependency_groups"}
+_VARIANT_SET_MARKERS = {"variant_namespaces", "variant_features", "variant_properties"}
+_VARIANT_MARKERS = {"variant_label", *_VARIANT_SET_MARKERS}
 MARKERS_REQUIRING_VERSION = {
     "implementation_version",
     "platform_release",
@@ -365,6 +367,45 @@ def _prepare_extra(extra: str | AbstractSet[str] | None) -> str | AbstractSet[st
     return frozenset(canonicalize_name(name) for name in extra)
 
 
+def _eval_variant_marker(
+    lhs: Variable | Value,
+    op: Op,
+    rhs: Variable | Value,
+    environment: Mapping[str, str | AbstractSet[str]],
+    key: str,
+) -> bool:
+    operation = op.serialize()
+    value = _lookup_environment(environment, key)
+    if (
+        key == "variant_label"
+        and isinstance(value, str)
+        and operation in ("==", "!=")
+        and isinstance(lhs, Variable) != isinstance(rhs, Variable)
+    ):
+        literal = rhs.value if isinstance(lhs, Variable) else lhs.value
+        return (value == literal) == (operation == "==")
+
+    if (
+        key in _VARIANT_SET_MARKERS
+        and isinstance(value, AbstractSet)
+        and isinstance(lhs, Value)
+        and isinstance(rhs, Variable)
+        and operation in ("in", "not in")
+    ):
+        if key == "variant_namespaces":
+            matches = lhs.value in value
+        else:
+            # Only whitespace around the separators is insignificant.
+            parts = tuple(part.strip() for part in lhs.value.split("::"))
+            matches = any(
+                parts == tuple(part.strip() for part in item.split("::"))
+                for item in value
+            )
+        return matches == (operation == "in")
+
+    raise UndefinedComparison(f"Undefined {op!r} for variant marker {key!r}.")
+
+
 def _evaluate_markers(
     markers: MarkerList, environment: Mapping[str, str | AbstractSet[str]]
 ) -> bool:
@@ -375,15 +416,19 @@ def _evaluate_markers(
             groups[-1].append(_evaluate_markers(marker, environment))
         elif isinstance(marker, tuple):
             lhs, op, rhs = marker
+            environment_key = lhs.value if isinstance(lhs, Variable) else rhs.value
+            if environment_key in _VARIANT_MARKERS:
+                groups[-1].append(
+                    _eval_variant_marker(lhs, op, rhs, environment, environment_key)
+                )
+                continue
 
             rhs_value: str | AbstractSet[str]
             if isinstance(lhs, Variable):
-                environment_key = lhs.value
                 lhs_value = _lookup_environment(environment, environment_key)
                 rhs_value = rhs.value
             else:
                 lhs_value = lhs.value
-                environment_key = rhs.value
                 rhs_value = _lookup_environment(environment, environment_key)
                 if environment_key == "extra" and isinstance(rhs_value, AbstractSet):
                     groups[-1].append(_eval_extra_set(rhs_value, op, lhs.value))
@@ -651,6 +696,22 @@ class Marker:
         if not isinstance(other, Marker):
             return NotImplemented
         return self._from_markers(_join_markers(self._markers, "or", other._markers))
+
+    def uses_variant_markers(self) -> bool:
+        """Whether this marker requires context from a selected wheel."""
+        pending = list(self._markers)
+        while pending:
+            item = pending.pop()
+            if isinstance(item, list):
+                pending.extend(item)
+            elif isinstance(item, tuple):
+                lhs, _, rhs = item
+                if any(
+                    isinstance(operand, Variable) and operand.value in _VARIANT_MARKERS
+                    for operand in (lhs, rhs)
+                ):
+                    return True
+        return False
 
     def evaluate(
         self,

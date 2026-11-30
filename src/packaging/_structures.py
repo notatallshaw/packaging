@@ -45,11 +45,20 @@ def _dataclass_setstate(self: Any, state: Any) -> None:  # noqa: ANN401
     fields = dataclasses.fields(self)
     if isinstance(state, dict):
         # Pickles from packaging 26.3 and older store the instance ``__dict__``.
-        names = [f.name for f in fields]
-        if state.keys() != set(names):
+        names = {field.name for field in fields}
+        optional = {
+            field.name for field in fields if field.metadata.get("pickle_default")
+        }
+        if not names - optional <= state.keys() <= names:
             msg = f"Invalid pickle state for {type(self).__name__}: {list(state)}"
             raise TypeError(msg)
-        state = [state[name] for name in names]
+
+        state = [state.get(field.name, field.default) for field in fields]
+    elif len(state) < len(fields):
+        # Only fields added at the end can be recovered from older slot states.
+        missing = fields[len(state) :]
+        if all(field.metadata.get("pickle_default") for field in missing):
+            state = [*state, *(field.default for field in missing)]
     for field, value in zip(fields, state, strict=True):
         object.__setattr__(self, field.name, value)
 

@@ -15,13 +15,14 @@ __lazy_modules__ = {
     f"{__spec__.parent}.tags",
     f"{__spec__.parent}.utils",
     f"{__spec__.parent}.version",
+    f"{__spec__.parent}.wheel_variants",
 }
 
 import dataclasses
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import (
     TYPE_CHECKING,
@@ -48,17 +49,20 @@ from .utils import (
     is_normalized_name,
     parse_sdist_filename,
     parse_wheel_filename,
+    parse_wheel_filename_with_variant,
 )
 from .version import Version
+from .wheel_variants import VariantMetadata
 
 if TYPE_CHECKING:  # pragma: no cover
-    from collections.abc import Collection, Iterator
+    from collections.abc import Collection, Iterable, Iterator
     from collections.abc import Set as AbstractSet
     from pathlib import Path
 
     from typing_extensions import Self
 
     from .tags import Tag
+    from .wheel_variants import VariantCapabilities
 
 _logger = logging.getLogger(__name__)
 
@@ -500,6 +504,9 @@ class Package:
     wheels: Sequence[PackageWheel] | None = None
     attestation_identities: Sequence[Mapping[str, Any]] | None = None
     tool: Mapping[str, Any] | None = None
+    variants_json: Mapping[str, Any] | None = field(
+        default=None, metadata={"pickle_default": True}
+    )
 
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
@@ -515,6 +522,7 @@ class Package:
             index=_get(d, str, "index"),
             sdist=_get_object(d, PackageSdist, "sdist"),
             wheels=_get_sequence_of_objects(d, PackageWheel, "wheels"),
+            variants_json=_get(d, Mapping, "variants-json"),  # type: ignore[type-abstract]
             attestation_identities=_get_sequence(d, Mapping, "attestation-identities"),  # type: ignore[type-abstract]
             tool=_get(d, Mapping, "tool"),  # type: ignore[type-abstract]
         )
@@ -531,14 +539,33 @@ class Package:
                 "Exactly one of vcs, directory, archive must be set "
                 "if sdist and wheels are not set"
             )
+        if package.marker is not None and package.marker.uses_variant_markers():
+            raise PylockValidationError(
+                "Variant markers require a selected wheel", context="marker"
+            )
+
+        variants = None
+        if package.variants_json is not None:
+            try:
+                variants = VariantMetadata(package.variants_json)
+            except ValueError as e:
+                raise PylockValidationError(str(e), context="variants-json") from e
+
         for i, wheel in enumerate(package.wheels or []):
             try:
-                (name, version, _, _) = parse_wheel_filename(wheel.filename)
+                name, version, _, _, label = parse_wheel_filename_with_variant(
+                    wheel.filename
+                )
             except Exception as e:
                 raise PylockValidationError(
                     f"Invalid wheel filename {wheel.filename!r}",
                     context=f"wheels[{i}]",
                 ) from e
+            if label is not None and (variants is None or label not in variants):
+                raise PylockValidationError(
+                    f"Variant {label!r} has no entry in variants-json",
+                    context=f"wheels[{i}]",
+                )
             if name != package.name:
                 raise PylockValidationError(
                     f"Name in {wheel.filename!r} is not consistent with "
@@ -615,6 +642,13 @@ class Pylock:
             packages=_get_required_sequence_of_objects(d, Package, "packages"),
             tool=_get(d, Mapping, "tool"),  # type: ignore[type-abstract]
         )
+        for i, marker in enumerate(pylock.environments or ()):
+            if marker.uses_variant_markers():
+                raise PylockValidationError(
+                    "Variant markers require a selected wheel",
+                    context=f"environments[{i}]",
+                )
+
         # Prereleases of the next major version are unsupported too.
         if not Version("1") <= pylock.lock_version < Version("2.dev0"):
             raise PylockUnsupportedVersionError(
@@ -653,6 +687,7 @@ class Pylock:
         extras: Collection[str] | None = None,
         dependency_groups: Collection[str] | None = None,
         prefer_sdist_predicate: Callable[[NormalizedName], bool] | None = None,
+        variant_capabilities: VariantCapabilities | None = None,
     ) -> Iterator[
         tuple[
             Package,
@@ -678,6 +713,10 @@ class Pylock:
         distribution. If it returns ``True``, the source distribution is selected
         before attempting wheel compatibility. If no source distribution is
         available, wheel selection proceeds as usual without calling the predicate.
+
+        The *variant_capabilities* parameter supplies ordered capabilities for
+        wheel variant selection. When omitted, variant entries in wheel lists are
+        skipped.
 
         This method must be used on valid Pylock instances (i.e. one obtained
         from :meth:`Pylock.from_dict` or if constructed manually, after calling
@@ -848,13 +887,21 @@ class Pylock:
                 #    :ref:`pylock-packages-wheels-name`; if one is not found then move
                 #    on to :ref:`pylock-packages-sdist` or an error MUST be raised about
                 #    a lack of source for the project.
-                best_wheel = next(
-                    compatible_tags_selector(
-                        (wheel, parse_wheel_filename(wheel.filename)[-1])
-                        for wheel in package.wheels
-                    ),
-                    None,
-                )
+                if package.variants_json is None:
+                    best_wheel = next(
+                        compatible_tags_selector(
+                            (wheel, parse_wheel_filename(wheel.filename)[-1])
+                            for wheel in package.wheels
+                        ),
+                        None,
+                    )
+                else:
+                    best_wheel = _select_variant_wheel(
+                        package.wheels,
+                        package.variants_json,
+                        variant_capabilities,
+                        compatible_tags_selector,
+                    )
                 if best_wheel:
                     yield package, best_wheel
                 elif package.sdist is not None:
@@ -875,3 +922,40 @@ class Pylock:
             else:
                 # Covered by lock.validate() which is a precondition for this method.
                 raise NotImplementedError  # pragma: no cover
+
+
+def _select_variant_wheel(
+    wheels: Sequence[PackageWheel],
+    metadata: Mapping[str, Any],
+    capabilities: VariantCapabilities | None,
+    select_by_tags: Callable[
+        [Iterable[tuple[PackageWheel, AbstractSet[Tag]]]], Iterator[PackageWheel]
+    ],
+) -> PackageWheel | None:
+    variants = VariantMetadata(metadata)
+    parsed = [
+        (wheel, *parse_wheel_filename_with_variant(wheel.filename)[2:])
+        for wheel in wheels
+    ]
+    labels = {wheel.filename: label for wheel, _, _, label in parsed}
+    # The tag selector is stable, leaving the build tag as the last tie-breaker
+    # for variants and preserving the original order for ordinary wheels.
+    parsed.sort(
+        key=lambda entry: entry[1] if entry[3] is not None else (), reverse=True
+    )
+    compatible = select_by_tags((wheel, tags) for wheel, _, tags, _ in parsed)
+
+    matches = {}
+    best = None
+    best_key = None
+    for wheel in compatible:
+        label = labels[wheel.filename]
+        if capabilities is None and label is not None:
+            continue
+        if label not in matches:
+            matches[label] = variants.match(label, capabilities or {})
+        match = matches[label]
+        if match is not None and (best_key is None or match.sort_key < best_key):
+            best = wheel
+            best_key = match.sort_key
+    return best

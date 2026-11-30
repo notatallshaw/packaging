@@ -23,6 +23,7 @@ __all__ = [
     "is_normalized_name",
     "parse_sdist_filename",
     "parse_wheel_filename",
+    "parse_wheel_filename_with_variant",
 ]
 
 
@@ -76,6 +77,7 @@ _validate_regex = re.compile(
 _normalized_regex = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.ASCII)
 # PEP 427: The build number must start with a digit.
 _build_tag_regex = re.compile(r"(\d+)(.*)\Z", re.ASCII)
+_variant_label_regex = re.compile(r"[0-9a-z_.]+")
 # PEP 427: Valid characters for an escaped project name in a wheel filename.
 # Requires at least one character so an empty project name is rejected.
 _wheel_name_regex = re.compile(r"^[\w._]+\Z", re.UNICODE)
@@ -303,6 +305,40 @@ def parse_wheel_filename(
             f"Invalid wheel filename (invalid tag component): {filename!r}"
         ) from None
     return (name, version, build, tags)
+
+
+def parse_wheel_filename_with_variant(
+    filename: str,
+    *,
+    validate_order: bool = False,
+) -> tuple[NormalizedName, Version, BuildTag, frozenset[Tag], str | None]:
+    """Parse a wheel filename with an optional PEP 825 variant label.
+
+    The first four fields match :func:`parse_wheel_filename`. The last field
+    holds the variant label, or ``None`` for an ordinary wheel. In particular,
+    ``null`` is a label and differs from an absent label.
+    """
+    parts = filename.split("-", 6)
+    if not filename.endswith(".whl") or len(parts) not in (6, 7):
+        return (*parse_wheel_filename(filename, validate_order=validate_order), None)
+
+    # A six-component wheel with a build tag is an ordinary wheel.
+    if len(parts) == 6 and _build_tag_regex.fullmatch(parts[2]):
+        return (*parse_wheel_filename(filename, validate_order=validate_order), None)
+
+    label = parts[-1][:-4]
+    if _variant_label_regex.fullmatch(label) is None:
+        raise InvalidWheelFilename(f"Invalid variant label: {label!r} in {filename!r}")
+
+    # Retain the original filename in diagnostics even after removing the label.
+    ordinary_filename = "-".join(parts[:-1]) + ".whl"
+    try:
+        parsed = parse_wheel_filename(ordinary_filename, validate_order=validate_order)
+    except InvalidWheelFilename as e:
+        raise InvalidWheelFilename(
+            f"Invalid variant wheel filename: {filename!r}"
+        ) from e
+    return (*parsed, label)
 
 
 def parse_sdist_filename(filename: str) -> tuple[NormalizedName, Version]:
