@@ -10,10 +10,11 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {f"{__spec__.parent}._ranges"}
+__lazy_modules__ = {"copy", f"{__spec__.parent}._ranges"}
 
 import abc
 import builtins
+import copy
 import re
 import sys
 import typing
@@ -980,6 +981,22 @@ class SpecifierSet(BaseSpecifier):
     def prereleases(self, value: bool | None) -> None:
         self._prereleases = value
         self._is_unsatisfiable = None
+
+    def _copy(self) -> SpecifierSet:
+        """Copy mutable prerelease overrides without parsing specifiers again."""
+        if type(self) is not SpecifierSet:
+            return copy.deepcopy(self)
+
+        clauses = []
+        for spec in self._specs:
+            if type(spec) is Specifier:
+                clause = Specifier.__new__(Specifier)
+                clause.__setstate__(spec.__getstate__())
+            else:
+                clause = copy.deepcopy(spec)
+            clauses.append(clause)
+
+        return SpecifierSet(clauses, prereleases=self._prereleases)
 
     def __getstate__(self) -> tuple[tuple[Specifier, ...], bool | None]:
         # Return state as a 2-item tuple for compactness:

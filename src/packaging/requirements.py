@@ -122,9 +122,14 @@ class Requirement:
         :attr:`~packaging.specifiers.Specifier.prereleases` override on each
         specifier in :attr:`specifier`.
 
-    :param str requirement_string: The string representation of a requirement.
-    :raises InvalidRequirement: If the given ``requirement_string`` is not
-        parseable, then this exception will be raised.
+    .. versionchanged:: 26.5
+
+        Passing a requirement copies its current fields without validating
+        them again. The copy has independent extras and specifiers, including
+        prerelease overrides, and shares the parsed marker.
+
+    :param requirement_string: A requirement string or a parsed requirement.
+    :raises InvalidRequirement: If a string input is not a valid requirement.
     """
 
     # TODO: Can we test whether something is contained within a requirement?
@@ -134,7 +139,30 @@ class Requirement:
 
     __slots__ = ("extras", "marker", "name", "specifier", "url")
 
-    def __init__(self, requirement_string: str) -> None:
+    name: str
+    """The name of the requirement."""
+
+    url: str | None
+    """The URL to download the requirement from, or ``None``."""
+
+    extras: set[str]
+    """A set of extras that the requirement specifies."""
+
+    specifier: SpecifierSet
+    """A :class:`~.SpecifierSet` of the version specified by the requirement."""
+
+    marker: Marker | None
+    """A :class:`~.Marker` for the requirement, or ``None``."""
+
+    def __init__(self, requirement_string: str | Requirement) -> None:
+        if isinstance(requirement_string, Requirement):
+            self.name = requirement_string.name
+            self.url = requirement_string.url
+            self.extras = requirement_string.extras.copy()
+            self.specifier = requirement_string.specifier._copy()
+            self.marker = requirement_string.marker
+            return
+
         try:
             parsed = _parse_requirement(requirement_string)
         except ParserSyntaxError as e:
@@ -142,23 +170,18 @@ class Requirement:
                 str(e), message=e.message, source=e.source, span=e.span
             ) from e
 
-        self.name: str = parsed.name
-        """The name of the requirement."""
-        self.url: str | None = parsed.url or None
-        """The URL to download the requirement from, or ``None``."""
-        self.extras: set[str] = set(parsed.extras)
-        """A set of extras that the requirement specifies."""
+        self.name = parsed.name
+        self.url = parsed.url or None
+        self.extras = set(parsed.extras)
         try:
-            self.specifier: SpecifierSet = (
+            self.specifier = (
                 SpecifierSet(parsed.specifier)
                 if isinstance(parsed.specifier, str)
                 else parsed.specifier
             )
-            """A :class:`~.SpecifierSet` of the version specified by the requirement."""
         except InvalidSpecifier as e:
             raise InvalidRequirement(str(e)) from e
-        self.marker: Marker | None = None
-        """A :class:`~.Marker` for the requirement, or ``None``."""
+        self.marker = None
         if parsed.marker is not None:
             self.marker = Marker.__new__(Marker)
             self.marker._markers = _normalize_extra_values(parsed.marker)

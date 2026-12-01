@@ -61,6 +61,16 @@ Usage
     >>> requirements1 == requirements2
     True
 
+To edit a parsed requirement independently, pass it to :class:`Requirement`:
+
+.. doctest::
+
+    >>> original = Requirement("demo[docs]>=1")
+    >>> edited = Requirement(original)
+    >>> edited.extras.clear()
+    >>> str(edited), str(original)
+    ('demo>=1', 'demo[docs]>=1')
+
 .. versionchanged:: 23.2
 
     When a requirement is specified with a URL, the :class:`Requirement` class
