@@ -58,8 +58,10 @@ def _get_musl_version(executable: str) -> _MuslVersion | None:
     return _parse_musl_version(proc.stderr)
 
 
-def platform_tags(archs: Sequence[str]) -> Iterator[str]:
-    """Generate musllinux tags compatible to the current platform.
+def platform_tags(
+    archs: Sequence[str], *, version: tuple[int, int] | None = None
+) -> Iterator[str]:
+    """Generate musllinux tags for the host or a declared musl version.
 
     :param archs: Sequence of compatible architectures.
         The first one shall be the closest to the actual architecture and be the part of
@@ -69,12 +71,15 @@ def platform_tags(archs: Sequence[str]) -> Iterator[str]:
 
     :returns: An iterator of compatible musllinux tags.
     """
-    sys_musl = _get_musl_version(sys.executable)
-    if sys_musl is None:  # Python not dynamically linked against musl.
-        return
+    if version is None:
+        version = _get_musl_version(sys.executable)
+        if version is None:
+            return
+
+    major, minor = version
     for arch in archs:
-        for minor in range(sys_musl.minor, -1, -1):
-            yield f"musllinux_{sys_musl.major}_{minor}_{arch}"
+        for compatible_minor in range(minor, -1, -1):
+            yield f"musllinux_{major}_{compatible_minor}_{arch}"
 
 
 if __name__ == "__main__":  # pragma: no cover
