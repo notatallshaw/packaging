@@ -51,6 +51,8 @@ Low Level Interface
 
 .. autofunction:: packaging.metadata.parse_email
 
+.. autofunction:: packaging.metadata.parse_email_headers
+
 .. autoclass:: packaging.metadata.RFC822Message
 
 .. autoclass:: packaging.metadata.RFC822Policy

@@ -23,6 +23,62 @@ def _invalid_metadata_exceptions(
     return typing.cast("list[metadata.InvalidMetadata]", list(exceptions))
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n"])
+@pytest.mark.parametrize("binary", [False, True])
+def test_read_selected_headers(ending: str, binary: bool) -> None:
+    text = ending.join(
+        [
+            "From build",
+            "Name: demo",
+            "name: other",
+            "Requires-Dist: a;",
+            " python_version >= '3.10'",
+            "Requires-Dist: b",
+            "License: ignored",
+            "X-Source: lab",
+            "",
+            "Requires-Dist: body",
+        ]
+    )
+    data = text.encode() if binary else text
+
+    assert metadata.parse_email_headers(
+        data, {"NAME", "Requires-Dist", "X-Source"}
+    ) == {
+        "name": ["demo", "other"],
+        "requires-dist": [f"a;{ending} python_version >= '3.10'", "b"],
+        "x-source": ["lab"],
+    }
+
+
+def test_read_headers_without_body() -> None:
+    assert metadata.parse_email_headers(b"Name: demo", "name") == {"name": ["demo"]}
+    assert metadata.parse_email_headers("Name: demo", set()) == {}
+
+
+def test_read_headers_stops_at_non_header() -> None:
+    text = "Name: demo\nBody starts here\nName: body"
+    assert metadata.parse_email_headers(text, "Name") == {"name": ["demo"]}
+
+
+def test_read_headers_after_empty_field_name() -> None:
+    data = "Name: demo\n: stray field\nRequires-Dist: typing-extensions"
+    raw, _ = metadata.parse_email(data)
+
+    assert metadata.parse_email_headers(data, "Requires-Dist") == {
+        "requires-dist": raw["requires_dist"]
+    }
+
+
+def test_read_headers_decodes_only_header_block() -> None:
+    assert metadata.parse_email_headers(b"Name: Python\n\n\xff", "Name") == {
+        "name": ["Python"]
+    }
+    assert metadata.parse_email_headers(b"\r\n\xff", "Name") == {}
+    with pytest.raises(UnicodeDecodeError):
+        metadata.parse_email_headers(b"Name: \xff", "Name")
+
+
 class TestRawMetadata:
     @pytest.mark.parametrize("raw_field", sorted(metadata._STRING_FIELDS))
     def test_non_repeating_fields_only_once(self, raw_field: str) -> None:
