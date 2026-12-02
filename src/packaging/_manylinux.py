@@ -23,6 +23,8 @@ EF_ARM_ABI_FLOAT_HARD = 0x00000400
 
 _ALLOWED_ARCHS = {
     "x86_64",
+    "i686",
+    "armv7l",
     "aarch64",
     "ppc64",
     "ppc64le",
@@ -71,7 +73,8 @@ def _have_compatible_abi(executable: str, archs: Sequence[str]) -> bool:
         return _is_linux_armhf(executable)
     if "i686" in archs:
         return _is_linux_i686(executable)
-    return any(arch in _ALLOWED_ARCHS for arch in archs)
+
+    return not _ALLOWED_ARCHS.isdisjoint(archs)
 
 
 # If glibc ever changes its major version, we need to know what the last
@@ -234,8 +237,22 @@ _LEGACY_MANYLINUX_MAP: dict[_GLibCVersion, str] = {
 }
 
 
-def platform_tags(archs: Sequence[str]) -> Iterator[str]:
-    """Generate manylinux tags compatible to the current platform.
+# PEP 599 defines a fixed set of architectures for the manylinux2014 alias.
+_MANYLINUX2014_ARCHS = {
+    "x86_64",
+    "i686",
+    "aarch64",
+    "armv7l",
+    "ppc64",
+    "ppc64le",
+    "s390x",
+}
+
+
+def platform_tags(
+    archs: Sequence[str], *, version: tuple[int, int] | None = None
+) -> Iterator[str]:
+    """Generate manylinux tags for the host or a declared glibc version.
 
     :param archs: Sequence of compatible architectures.
         The first one shall be the closest to the actual architecture and be the part of
@@ -245,14 +262,17 @@ def platform_tags(archs: Sequence[str]) -> Iterator[str]:
 
     :returns: An iterator of compatible manylinux tags.
     """
-    if not _have_compatible_abi(sys.executable, archs):
-        return
-    # Oldest glibc to be supported regardless of architecture is (2, 17).
-    too_old_glibc2 = _GLibCVersion(2, 16)
-    if set(archs) & {"x86_64", "i686"}:
-        # On x86/i686 also oldest glibc to be supported is (2, 5).
-        too_old_glibc2 = _GLibCVersion(2, 4)
-    current_glibc = _GLibCVersion(*_get_glibc_version())
+    if version is None:
+        if not _have_compatible_abi(sys.executable, archs):
+            return
+
+        current_glibc = _GLibCVersion(*_get_glibc_version())
+    else:
+        if _ALLOWED_ARCHS.isdisjoint(archs):
+            return
+
+        current_glibc = _GLibCVersion(*version)
+
     glibc_max_list = [current_glibc]
     # We can assume compatibility across glibc major versions.
     # https://sourceware.org/bugzilla/show_bug.cgi?id=24636
@@ -264,17 +284,19 @@ def platform_tags(archs: Sequence[str]) -> Iterator[str]:
         glibc_minor = _LAST_GLIBC_MINOR[glibc_major]
         glibc_max_list.append(_GLibCVersion(glibc_major, glibc_minor))
     for arch in archs:
+        # The oldest manylinux baseline is glibc 2.5 for x86 and 2.17 elsewhere.
+        oldest_minor = 5 if arch in {"x86_64", "i686"} else 17
         for glibc_max in glibc_max_list:
-            if glibc_max.major == too_old_glibc2.major:
-                min_minor = too_old_glibc2.minor
-            else:
-                # For other glibc major versions oldest supported is (x, 0).
-                min_minor = -1
-            for glibc_minor in range(glibc_max.minor, min_minor, -1):
+            floor = oldest_minor if glibc_max.major == 2 else 0
+            for glibc_minor in range(glibc_max.minor, floor - 1, -1):
                 glibc_version = _GLibCVersion(glibc_max.major, glibc_minor)
-                if _is_compatible(arch, glibc_version):
-                    yield "manylinux_{}_{}_{}".format(*glibc_version, arch)
+                if version is None and not _is_compatible(arch, glibc_version):
+                    continue
 
-                    # Handle the legacy manylinux1, manylinux2010, manylinux2014 tags.
-                    if legacy_tag := _LEGACY_MANYLINUX_MAP.get(glibc_version):
-                        yield f"{legacy_tag}_{arch}"
+                yield "manylinux_{}_{}_{}".format(*glibc_version, arch)
+
+                # Keep the historical host aliases. For a declared target,
+                # only claim a legacy policy defined for that architecture.
+                legacy_tag = _LEGACY_MANYLINUX_MAP.get(glibc_version)
+                if legacy_tag and (version is None or arch in _MANYLINUX2014_ARCHS):
+                    yield f"{legacy_tag}_{arch}"

@@ -663,6 +663,63 @@ def _disable_musl_detection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tags._musllinux, "_get_musl_version", lambda _: None)  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize(
+    ("arch", "version", "expected"),
+    [
+        (
+            "aarch64",
+            (2, 18),
+            [
+                "linux_aarch64",
+                "manylinux_2_18_aarch64",
+                "manylinux_2_17_aarch64",
+                "manylinux2014_aarch64",
+            ],
+        ),
+        ("i686", (2, 5), ["linux_i686", "manylinux_2_5_i686", "manylinux1_i686"]),
+        ("riscv64", (2, 17), ["linux_riscv64", "manylinux_2_17_riscv64"]),
+        ("x86_64", (1, 9), ["linux_x86_64"]),
+        ("armv6l", (2, 18), ["linux_armv6l"]),
+    ],
+)
+def test_declared_linux_glibc(
+    arch: str, version: tuple[int, int], expected: list[str]
+) -> None:
+    assert list(tags.linux_platforms(arch, libc="glibc", version=version)) == expected
+
+
+def test_declared_linux_musl() -> None:
+    assert list(tags.linux_platforms("armv8l", libc="musl", version=(1, 1))) == [
+        "linux_armv8l",
+        "linux_armv7l",
+        "musllinux_1_1_armv8l",
+        "musllinux_1_0_armv8l",
+        "musllinux_1_1_armv7l",
+        "musllinux_1_0_armv7l",
+    ]
+
+
+def test_declared_linux_invalid_libc() -> None:
+    with pytest.raises(ValueError, match="libc"):
+        list(tags.linux_platforms("x86_64", libc="other", version=(1, 0)))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="version"):
+        list(tags.linux_platforms("x86_64", libc="musl", version=(1, -1)))
+    with pytest.raises(ValueError, match="version"):
+        list(tags.linux_platforms("x86_64", libc="glibc", version=(3, 0)))
+    with pytest.raises(ValueError, match="architecture"):
+        list(tags.linux_platforms("", libc="musl", version=(1, 2)))
+
+
+@pytest.mark.parametrize("version", [(True, 1), (1, False), (1.0, 2), (1, 2.5)])
+def test_declared_linux_requires_integer_libc_components(
+    version: tuple[int | float, int | float],
+) -> None:
+    platforms = tags.linux_platforms("x86_64", libc="musl", version=version)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        next(platforms)
+
+
 @pytest.mark.usefixtures("_disable_musl_detection")
 class TestManylinuxPlatform:
     def teardown_method(self) -> None:
