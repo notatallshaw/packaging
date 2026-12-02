@@ -366,32 +366,34 @@ class RFC822Message(email.message.EmailMessage):
         return self.as_string(unixfrom, policy=policy).encode("utf-8")
 
 
-# The first blank line ends the headers. Match all combinations of CR, LF,
-# and CRLF without splitting one CRLF into two line endings.
-_HEADER_END = re.compile(r"\n[\r\n]|\r\r")
-_HEADER_END_BYTES = re.compile(rb"\n[\r\n]|\r\r")
-# A continuation line belongs to the preceding field and retains its folding.
-_HEADER_LINES = re.compile(r"\n(?![ \t])")
-_HEADER_LINES_CR = re.compile(r"(?:\r\n|\r(?!\n)|\n)(?![ \t])")
-
+# A space or tab after LF continues the same field. Split only at other LFs
+# so a long folded Description can be skipped as one field.
+_FIELD_BREAK = re.compile(r"\n(?![ \t])")
 
 _EmailText = typing.TypeVar("_EmailText", str, bytes)
 
 
-def _header_block(
-    data: _EmailText, lf: _EmailText, cr: _EmailText, boundary: re.Pattern[_EmailText]
-) -> _EmailText:
+def _header_block(data: _EmailText, lf: _EmailText, cr: _EmailText) -> _EmailText:
     if data.startswith((lf, cr)):
         return data[:0]
 
-    # Look for the common LF separator in one buffer. Searching the whole
-    # input for LF-LF would also read a CRLF message's description.
-    stop = data.find(lf + lf, 0, io.DEFAULT_BUFFER_SIZE)
-    if stop >= 0 and data.find(cr, 0, stop) < 0:
-        return data[:stop]
-
-    match = boundary.search(data)
-    return data[: match.start()] if match else data
+    # LF-LF, LF-CR and CR-CR each contain two line endings. CR-LF is one.
+    # Search one buffer at a time so an absent separator cannot make us scan
+    # the entire description. Include the next character at the buffer edge.
+    double_lf = lf + lf
+    mixed = (lf + cr, cr + cr)
+    for start in range(0, len(data), io.DEFAULT_BUFFER_SIZE):
+        end = start + io.DEFAULT_BUFFER_SIZE
+        pos = data.find(double_lf, start, end + 1)
+        stop = pos if pos >= 0 else end
+        if data.find(cr, start, stop + 1) >= 0:
+            for separator in mixed:
+                pos = data.find(separator, start, stop + 1)
+                if pos >= 0:
+                    stop = pos
+        if stop < end:
+            return data[: stop + 1]
+    return data
 
 
 def parse_email_headers(
@@ -401,8 +403,8 @@ def parse_email_headers(
 
     Pass case-insensitive email names such as ``Name`` and ``Requires-Dist``.
     Keys in the result are lowercase. Each list holds the field's values in
-    file order, including repeated single-use fields. Continuation lines
-    retain their original line endings and indentation within each value.
+    file order, including repeated single-use fields. Leading whitespace is
+    stripped. Line endings and indentation within a folded value are preserved.
 
     Bytes before the first blank line are decoded as UTF-8. To read a
     description from the body or convert email values into :class:`RawMetadata`
@@ -419,28 +421,43 @@ def parse_email_headers(
     selected = {field.lower() for field in fields}
 
     if isinstance(data, bytes):
-        text = _header_block(data, b"\n", b"\r", _HEADER_END_BYTES).decode("utf-8")
+        text = _header_block(data, b"\n", b"\r").decode("utf-8")
     else:
-        text = _header_block(data, "\n", "\r", _HEADER_END)
+        text = _header_block(data, "\n", "\r")
 
-    boundary = _HEADER_LINES
+    # LF also terminates CRLF fields. Bare CR needs universal newline parsing.
     if "\r" in text and text.count("\r") != text.count("\r\n"):
-        boundary = _HEADER_LINES_CR
+        return _headers_from_email_parser(text, selected)
 
     result: dict[str, list[str]] = {}
-    for line in boundary.split(text):
-        # The email parser ignores an envelope line, an orphaned continuation,
-        # and a header with an empty field name.
-        if line.startswith(("From ", " ", "\t", ":")):
+    for line in _FIELD_BREAK.split(text):
+        if not line:
             continue
 
         key, colon, value = line.partition(":")
-        if not colon or not key.isascii() or not key.isprintable() or " " in key:
-            break
+        if (
+            not colon
+            or not key
+            or not key.isascii()
+            or not key.isprintable()
+            or " " in key
+        ):
+            # Use compat32's handling of envelope lines and malformed headers.
+            return _headers_from_email_parser(text, selected)
 
         name = key.lower()
         if name in selected:
             result.setdefault(name, []).append(value.lstrip(" \t\r\n").rstrip("\r\n"))
+    return result
+
+
+def _headers_from_email_parser(text: str, selected: set[str]) -> dict[str, list[str]]:
+    message = email.parser.HeaderParser(policy=email.policy.compat32).parsestr(text)
+    result: dict[str, list[str]] = {}
+    for key, value in message.raw_items():
+        name = key.lower()
+        if name in selected:
+            result.setdefault(name, []).append(value.lstrip(" \t\r\n"))
     return result
 
 
