@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import email
 import inspect
+import io
 import pathlib
 import pickle
 import textwrap
@@ -21,6 +22,113 @@ def _invalid_metadata_exceptions(
 ) -> list[metadata.InvalidMetadata]:
     assert all(isinstance(exc, metadata.InvalidMetadata) for exc in exceptions)
     return typing.cast("list[metadata.InvalidMetadata]", list(exceptions))
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n"])
+@pytest.mark.parametrize("binary", [False, True])
+def test_read_selected_headers(ending: str, binary: bool) -> None:
+    text = ending.join(
+        [
+            "From build",
+            "Name: demo",
+            "name: other",
+            "Requires-Dist: a;",
+            " python_version >= '3.10'",
+            "Requires-Dist: b",
+            "License: ignored",
+            "X-Source: lab",
+            "",
+            "Requires-Dist: body",
+        ]
+    )
+    data = text.encode() if binary else text
+
+    assert metadata.parse_email_headers(
+        data, {"NAME", "Requires-Dist", "X-Source"}
+    ) == {
+        "name": ["demo", "other"],
+        "requires-dist": [f"a;{ending} python_version >= '3.10'", "b"],
+        "x-source": ["lab"],
+    }
+
+
+def test_read_headers_without_body() -> None:
+    assert metadata.parse_email_headers(b"Name: demo", "name") == {"name": ["demo"]}
+    assert metadata.parse_email_headers("Name: demo", set()) == {}
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["Body starts here", "Bad Name: value", "Nämé: value", "Bad\tName: value"],
+)
+def test_read_headers_stops_at_non_header(invalid: str) -> None:
+    text = f"Name: demo\n{invalid}\nName: body"
+    assert metadata.parse_email_headers(text, "Name") == {"name": ["demo"]}
+
+
+def test_read_headers_after_empty_field_name() -> None:
+    data = "Name: demo\n: stray field\nRequires-Dist: typing-extensions"
+    raw, _ = metadata.parse_email(data)
+
+    assert metadata.parse_email_headers(data, "Requires-Dist") == {
+        "requires-dist": raw["requires_dist"]
+    }
+
+
+def test_read_headers_decodes_only_header_block() -> None:
+    assert metadata.parse_email_headers(b"Name: Python\n\n\xff", "Name") == {
+        "name": ["Python"]
+    }
+    assert metadata.parse_email_headers(b"\r\n\xff", "Name") == {}
+    with pytest.raises(UnicodeDecodeError):
+        metadata.parse_email_headers(b"Name: \xff", "Name")
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        b"\n\n",
+        b"\n\r",
+        b"\n\r\n",
+        b"\r\r",
+        b"\r\r\n",
+        b"\r\n\n",
+        b"\r\n\r",
+        b"\r\n\r\n",
+    ],
+)
+def test_read_headers_stops_at_mixed_blank_line(separator: bytes) -> None:
+    data = b"Name: demo" + separator + b"Name: body\xff"
+
+    assert metadata.parse_email_headers(data, "Name") == {"name": ["demo"]}
+
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_read_header_across_buffer_boundary(offset: int) -> None:
+    header = b"Name: demo\nX-Padding: ".ljust(io.DEFAULT_BUFFER_SIZE + offset, b"x")
+    data = header + b"\n\r\n\xff"
+
+    assert metadata.parse_email_headers(data, "Name") == {"name": ["demo"]}
+
+
+def test_read_empty_and_continuation_only_values() -> None:
+    text = "X-Note:\r\nX-Note: \r\n\tfirst line\n second line"
+
+    assert metadata.parse_email_headers(text, "x-note") == {
+        "x-note": ["", "first line\n second line"]
+    }
+
+
+def test_read_header_preserves_folds_and_unicode_line_separator() -> None:
+    value = "Café\u2028edition\r\n\tName: still part of the summary\r second fold"
+    text = f"Summary: {value}\nVersion: 2"
+
+    assert metadata.parse_email_headers(
+        text.encode(), {"Summary", "Version", "Name"}
+    ) == {
+        "summary": [value],
+        "version": ["2"],
+    }
 
 
 class TestRawMetadata:

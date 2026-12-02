@@ -3,6 +3,7 @@ from __future__ import annotations
 __lazy_modules__ = {
     "email.header",
     "email.parser",
+    "io",
     "keyword",
     "pathlib",
     f"{__spec__.parent}",
@@ -13,6 +14,7 @@ import email.header
 import email.message
 import email.parser
 import email.policy
+import io
 import keyword
 import pathlib
 import re
@@ -30,7 +32,7 @@ from . import version as version_module
 from .errors import ExceptionGroup, _ErrorCollector
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from .licenses import NormalizedLicenseExpression
     from .version import Version
@@ -46,6 +48,7 @@ __all__ = [
     "RFC822Policy",
     "RawMetadata",
     "parse_email",
+    "parse_email_headers",
 ]
 
 
@@ -361,6 +364,101 @@ class RFC822Message(email.message.EmailMessage):
         This handles unicode encoding.
         """
         return self.as_string(unixfrom, policy=policy).encode("utf-8")
+
+
+# A space or tab after LF continues the same field. Split only at other LFs
+# so a long folded Description can be skipped as one field.
+_FIELD_BREAK = re.compile(r"\n(?![ \t])")
+
+_EmailText = typing.TypeVar("_EmailText", str, bytes)
+
+
+def _header_block(data: _EmailText, lf: _EmailText, cr: _EmailText) -> _EmailText:
+    if data.startswith((lf, cr)):
+        return data[:0]
+
+    # LF-LF, LF-CR and CR-CR each contain two line endings. CR-LF is one.
+    # Search one buffer at a time so an absent separator cannot make us scan
+    # the entire description. Include the next character at the buffer edge.
+    double_lf = lf + lf
+    mixed = (lf + cr, cr + cr)
+    for start in range(0, len(data), io.DEFAULT_BUFFER_SIZE):
+        end = start + io.DEFAULT_BUFFER_SIZE
+        pos = data.find(double_lf, start, end + 1)
+        stop = pos if pos >= 0 else end
+        if data.find(cr, start, stop + 1) >= 0:
+            for separator in mixed:
+                pos = data.find(separator, start, stop + 1)
+                if pos >= 0:
+                    stop = pos
+        if stop < end:
+            return data[: stop + 1]
+    return data
+
+
+def parse_email_headers(
+    data: bytes | str, fields: Collection[str]
+) -> dict[str, list[str]]:
+    r"""Read the values of selected Core Metadata headers.
+
+    Pass case-insensitive email names such as ``Name`` and ``Requires-Dist``.
+    Keys in the result are lowercase. Each list holds the field's values in
+    file order, including repeated single-use fields. Leading whitespace is
+    stripped. Line endings and indentation within a folded value are preserved.
+
+    Bytes before the first blank line are decoded as UTF-8. To read a
+    description from the body or convert email values into :class:`RawMetadata`
+    fields, use :func:`parse_email`.
+
+    >>> from packaging.metadata import parse_email_headers
+    >>> parse_email_headers("Name: demo\nRequires-Dist: pip\n", {"Requires-Dist"})
+    {'requires-dist': ['pip']}
+
+    .. versionadded:: 26.5
+    """
+    if isinstance(fields, str):
+        fields = (fields,)
+    selected = {field.lower() for field in fields}
+
+    if isinstance(data, bytes):
+        text = _header_block(data, b"\n", b"\r").decode("utf-8")
+    else:
+        text = _header_block(data, "\n", "\r")
+
+    # LF also terminates CRLF fields. Bare CR needs universal newline parsing.
+    if "\r" in text and text.count("\r") != text.count("\r\n"):
+        return _headers_from_email_parser(text, selected)
+
+    result: dict[str, list[str]] = {}
+    for line in _FIELD_BREAK.split(text):
+        if not line:
+            continue
+
+        key, colon, value = line.partition(":")
+        if (
+            not colon
+            or not key
+            or not key.isascii()
+            or not key.isprintable()
+            or " " in key
+        ):
+            # Use compat32's handling of envelope lines and malformed headers.
+            return _headers_from_email_parser(text, selected)
+
+        name = key.lower()
+        if name in selected:
+            result.setdefault(name, []).append(value.lstrip(" \t\r\n").rstrip("\r\n"))
+    return result
+
+
+def _headers_from_email_parser(text: str, selected: set[str]) -> dict[str, list[str]]:
+    message = email.parser.HeaderParser(policy=email.policy.compat32).parsestr(text)
+    result: dict[str, list[str]] = {}
+    for key, value in message.raw_items():
+        name = key.lower()
+        if name in selected:
+            result.setdefault(name, []).append(value.lstrip(" \t\r\n"))
+    return result
 
 
 def parse_email(data: bytes | str) -> tuple[RawMetadata, dict[str, list[str]]]:
