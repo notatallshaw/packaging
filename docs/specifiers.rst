@@ -84,6 +84,34 @@ Both :class:`~packaging.specifiers.Specifier` and
 does not change an object may return that same instance. While ``prereleases``
 remains mutable, changing it through either reference also changes the other.
 
+.. deprecated:: 26.5
+
+    Assigning to ``prereleases`` on a ``Specifier`` or ``SpecifierSet`` will be
+    removed in a future release. Pass ``prereleases=`` at construction or assign
+    the result of ``spec.__replace__(prereleases=True)`` to enable prereleases.
+    Use ``False`` to exclude prereleases and ``None`` to restore automatic
+    detection. For a single call, pass ``prereleases=`` to ``contains()`` or
+    ``filter()``.
+
+    .. doctest::
+
+        >>> spec = SpecifierSet(">=1")
+        >>> spec = spec.__replace__(prereleases=True)
+        >>> list(spec.filter(["1.1rc1", "1.1"]))
+        ['1.1rc1', '1.1']
+
+    If the specifier belongs to a :class:`~packaging.requirements.Requirement`,
+    replace the requirement's ``specifier`` field as well.
+
+    .. doctest::
+
+        >>> from packaging.requirements import Requirement
+        >>> req = Requirement("demo>=1")
+        >>> spec = req.specifier.__replace__(prereleases=True)
+        >>> req = req.__replace__(specifier=spec)
+        >>> list(req.specifier.filter(["1.1rc1", "1.1"]))
+        ['1.1rc1', '1.1']
+
 The relation helpers take another :class:`~packaging.specifiers.SpecifierSet`
 and compare the versions the two sets accept, not the specifier objects
 themselves. Both sets must have been given the same ``prereleases`` argument,

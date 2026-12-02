@@ -98,7 +98,8 @@ def test_requirement_specifier_construction(
     assert repr(actual) == repr(expected)
     assert hash(actual) == hash(expected)
     assert pickle.loads(pickle.dumps(actual)) == expected
-    actual.prereleases = expected.prereleases = prereleases
+    actual = actual.__replace__(prereleases=prereleases)
+    expected = expected.__replace__(prereleases=prereleases)
     versions = ["1.0a1", "1.0", "1.1", "2.0", "2.1"]
     assert list(actual.filter(versions)) == list(expected.filter(versions))
     assert [actual.contains(v) for v in versions] == [
@@ -110,7 +111,9 @@ def test_requirement_specifiers_are_independent() -> None:
     first = Requirement("demo>=1.0").specifier
     second = Requirement("demo>=1.0").specifier
     specifier = next(iter(first))
-    specifier.prereleases = True
+    with pytest.warns(DeprecationWarning, match="prereleases"):
+        specifier.prereleases = True
+
     assert first.prereleases is True
     assert second.prereleases is None
     assert next(iter(second)) is not specifier
@@ -1046,8 +1049,9 @@ def test_pickle_requirement_preserves_prereleases(prereleases: bool | None) -> N
     # The specifier's explicit prereleases override is not captured by the
     # requirement string, so it must be preserved separately across a pickle
     # round trip.  See https://github.com/pypa/packaging/issues/1204.
-    r = Requirement("foo>=1.0")
-    r.specifier.prereleases = prereleases
+    r = Requirement("foo>=1.0").__replace__(
+        specifier=SpecifierSet(">=1.0", prereleases=prereleases)
+    )
     loaded = pickle.loads(pickle.dumps(r))
     assert loaded.specifier._prereleases == prereleases
     assert loaded == r
