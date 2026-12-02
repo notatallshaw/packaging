@@ -1398,14 +1398,25 @@ def test_copy_requirement_into_subclass() -> None:
 
 def test_copy_preserves_custom_specifiers() -> None:
     class CustomSet(SpecifierSet):
-        pass
+        def __init__(self, text: str, blocked: set[str]) -> None:
+            super().__init__(text)
+            self.blocked = blocked
+
+        def __deepcopy__(self, memo: dict[int, object]) -> CustomSet:
+            result = CustomSet("", self.blocked.copy())
+            result.__setstate__(copy.deepcopy(self.__getstate__(), memo))
+            return result
 
     class CustomClause(Specifier):
         pass
 
     original = Requirement("demo")
-    original.specifier = CustomSet(">=1")
-    assert isinstance(Requirement(original).specifier, CustomSet)
+    original.specifier = CustomSet(">=1", {"2"})
+    copied = Requirement(original).specifier
+    assert isinstance(copied, CustomSet)
+    assert copied.blocked == {"2"}
+    copied.blocked.clear()
+    assert original.specifier.blocked == {"2"}
 
     original.specifier = SpecifierSet([CustomClause(">=1")])
     clause = next(iter(Requirement(original).specifier))

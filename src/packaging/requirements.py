@@ -126,7 +126,9 @@ class Requirement:
 
         Passing a requirement copies its current fields without validating
         them again. The copy has independent extras and specifiers, including
-        prerelease overrides, and shares the parsed marker.
+        prerelease overrides, and shares the parsed marker. Custom specifier
+        types are copied with :func:`copy.deepcopy`. Subclasses with additional
+        state must preserve it through their copy or pickle protocol.
 
     :param requirement_string: A requirement string or a parsed requirement.
     :raises InvalidRequirement: If a string input is not a valid requirement.
