@@ -901,10 +901,15 @@ def linux_platforms(
     Pass the interpreter's architecture (e.g. ``i686`` for a 32-bit x86
     interpreter), the C library it links against, and its major/minor version.
     The caller must establish compatibility with the wheel ABI, including
-    hard-float on ARM. The target uses the standard libc compatibility policy.
+    hard-float on ARM. Pass ``libc="musl"`` only for an interpreter dynamically
+    linked to the target musl runtime, as required by :pep:`656`. The target
+    uses the standard libc compatibility policy.
     Architectures without manylinux support yield only their native Linux tags
     on glibc. Use :func:`platform_tags` for the running interpreter's ABI and
     compatibility overrides.
+
+    :raises TypeError: If a libc version component is not an integer.
+    :raises ValueError: If the architecture, libc family, or version is unsupported.
 
     >>> from packaging.tags import linux_platforms
     >>> list(linux_platforms("aarch64", libc="musl", version=(1, 1)))
@@ -917,7 +922,10 @@ def linux_platforms(
     if not re.fullmatch(r"[a-z0-9_]+", arch):
         raise ValueError(f"Invalid Linux architecture: {arch!r}")
 
-    major, minor = version
+    if any(isinstance(part, bool) for part in version):
+        raise TypeError("libc version components must be integers")
+
+    major, minor = map(operator.index, version)
     if major < 1 or minor < 0:
         raise ValueError(f"Invalid libc version: {version!r}")
 
@@ -930,9 +938,9 @@ def linux_platforms(
     for compatible_arch in archs:
         yield f"linux_{compatible_arch}"
     if libc == "musl":
-        yield from _musllinux.platform_tags(archs, version=version)
+        yield from _musllinux.platform_tags(archs, version=(major, minor))
     elif major == 2:
-        yield from _manylinux.platform_tags(archs, version=version)
+        yield from _manylinux.platform_tags(archs, version=(major, minor))
 
 
 def _linux_archs(arch: str) -> list[str]:

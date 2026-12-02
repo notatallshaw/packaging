@@ -710,6 +710,16 @@ def test_declared_linux_invalid_libc() -> None:
         list(tags.linux_platforms("", libc="musl", version=(1, 2)))
 
 
+@pytest.mark.parametrize("version", [(True, 1), (1, False), (1.0, 2), (1, 2.5)])
+def test_declared_linux_requires_integer_libc_components(
+    version: tuple[int | float, int | float],
+) -> None:
+    platforms = tags.linux_platforms("x86_64", libc="musl", version=version)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        next(platforms)
+
+
 @pytest.mark.usefixtures("_disable_musl_detection")
 class TestManylinuxPlatform:
     def teardown_method(self) -> None:
