@@ -267,6 +267,57 @@ def test_pylock_basic_package() -> None:
     assert pylock.to_dict() == data
 
 
+def test_to_dict_copies_tool_data_and_preserves_package_sequence() -> None:
+    tool = {"example": {"package_names": ["demo"]}}
+    package = Package(
+        name=NormalizedName("demo"), directory=PackageDirectory(path="."), tool=tool
+    )
+    lock = Pylock(
+        lock_version=Version("1.0"), created_by="example", packages=(package,)
+    )
+
+    data = lock.to_dict()
+    assert isinstance(data["packages"], tuple)
+    data["packages"][0]["tool"]["example"]["package_names"].clear()
+
+    assert tool == {"example": {"package_names": ["demo"]}}
+
+
+def test_to_dict_copies_components_of_native_versions() -> None:
+    class Release(int):
+        def __deepcopy__(self, memo: dict[int, object]) -> int:
+            return 7
+
+    package = Package(
+        name=NormalizedName("demo"),
+        version=Version.from_parts(release=(Release(2),)),
+        marker=Marker('sys_platform == "linux"'),
+        directory=PackageDirectory(path="."),
+    )
+    lock = Pylock(lock_version=Version("1.0"), created_by="demo", packages=[package])
+
+    assert lock.to_dict()["packages"][0]["version"] == "7"
+
+
+def test_to_dict_honors_marker_subclass_copy() -> None:
+    class CopiedMarker(Marker):
+        def __deepcopy__(self, memo: dict[int, object]) -> Marker:
+            return Marker('os_name == "nt"')
+
+    marker = CopiedMarker('os_name == "posix"')
+    package = Package(name=NormalizedName("demo"), marker=marker)
+    lock = Pylock(
+        lock_version=Version("1.0"),
+        created_by="example",
+        packages=[package],
+        environments=[marker],
+    )
+
+    data = lock.to_dict()
+    assert data["packages"][0]["marker"] == 'os_name == "nt"'
+    assert data["environments"] == ['os_name == "nt"']
+
+
 def test_pylock_vcs_package() -> None:
     data = {
         "lock-version": "1.0",

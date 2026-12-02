@@ -8,6 +8,7 @@ from __future__ import annotations
 
 __lazy_modules__ = {
     "collections.abc",
+    "copy",
     "datetime",
     "urllib.parse",
     f"{__spec__.parent}.markers",
@@ -17,6 +18,7 @@ __lazy_modules__ = {
     f"{__spec__.parent}.version",
 }
 
+import copy
 import dataclasses
 import logging
 import re
@@ -108,7 +110,7 @@ def _toml_key(key: str) -> str:
 def _toml_value(key: str, value: Any) -> Any:  # noqa: ANN401
     if isinstance(value, (Version, Marker, SpecifierSet)):
         return str(value)
-    if isinstance(value, Sequence) and key == "environments":
+    if key == "environments" and isinstance(value, Sequence):
         return [str(v) for v in value]
     return value
 
@@ -119,6 +121,52 @@ def _toml_dict_factory(data: list[tuple[str, Any]]) -> dict[str, Any]:
         for key, value in data
         if value is not None
     }
+
+
+@dataclass(slots=True)
+class _FieldCopy:
+    # A tuple keeps the field value out of the TOML dict factory until all
+    # fields have been copied, including values that copy to None.
+    items: tuple[Any]
+
+
+def _model_to_dict(model: Pylock | Package) -> dict[str, Any]:
+    """Serialize parsed values directly and retain asdict semantics for other fields."""
+    if type(model) is Package and type(model.marker) is not Marker:
+        return dataclasses.asdict(model, dict_factory=_toml_dict_factory)
+
+    fields = []
+    for field in dataclasses.fields(model):
+        name = field.name
+        value = getattr(model, name)
+        kind = type(value)
+        if value is None:
+            continue
+
+        if kind is Marker:
+            value = str(value)
+        elif (
+            name == "environments"
+            and (kind is list or kind is tuple)
+            and all(type(marker) is Marker for marker in value)
+        ):
+            value = [str(marker) for marker in value]
+        elif (
+            name == "packages"
+            and (kind is list or kind is tuple)
+            and all(type(package) is Package for package in value)
+        ):
+            value = kind(map(_model_to_dict, value))
+        elif kind is Version:
+            # Version.from_parts() accepts components with their own copy hooks.
+            value = copy.deepcopy(value)
+        elif kind is not str:
+            value = dataclasses.asdict(
+                _FieldCopy((value,)), dict_factory=_toml_dict_factory
+            )["items"][0]
+
+        fields.append((name, value))
+    return _toml_dict_factory(fields)
 
 
 def _get(d: Mapping[str, Any], expected_type: type[_T], key: str) -> _T | None:
@@ -637,7 +685,7 @@ class Pylock:
 
     def to_dict(self) -> Mapping[str, Any]:
         """Convert the Pylock instance to a TOML dictionary."""
-        return dataclasses.asdict(self, dict_factory=_toml_dict_factory)
+        return _model_to_dict(self)
 
     def validate(self) -> None:
         """Validate the Pylock instance against the specification.
