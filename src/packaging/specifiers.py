@@ -10,13 +10,14 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {f"{__spec__.parent}._ranges"}
+__lazy_modules__ = {"warnings", f"{__spec__.parent}._ranges"}
 
 import abc
 import builtins
 import re
 import sys
 import typing
+import warnings
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -523,6 +524,12 @@ class Specifier(BaseSpecifier):
 
     @prereleases.setter
     def prereleases(self, value: bool | None) -> None:
+        warnings.warn(
+            "Setting Specifier.prereleases is deprecated. "
+            "Use spec = spec.__replace__(prereleases=True) to allow prereleases.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self._prereleases = value
 
     def __getstate__(self) -> tuple[tuple[str, str], bool | None]:
@@ -978,6 +985,12 @@ class SpecifierSet(BaseSpecifier):
 
     @prereleases.setter
     def prereleases(self, value: bool | None) -> None:
+        warnings.warn(
+            "Setting SpecifierSet.prereleases is deprecated. "
+            "Use spec = spec.__replace__(prereleases=True) to allow prereleases.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self._prereleases = value
         self._is_unsatisfiable = None
 
