@@ -5,6 +5,7 @@ from __future__ import annotations
 
 __lazy_modules__ = {
     "copy",
+    "warnings",
     f"{__spec__.parent}._parser",
     f"{__spec__.parent}._tokenizer",
     f"{__spec__.parent}.markers",
@@ -16,7 +17,9 @@ import builtins
 import copy
 import functools
 import sys
-from typing import TYPE_CHECKING, Any
+import warnings
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any, cast
 
 from ._parser import parse_requirement as _parse_requirement
 from ._tokenizer import ParserSyntaxError
@@ -42,6 +45,21 @@ def __dir__() -> list[str]:
 # Sentinel for __replace__, typed as Any so it can be the default for any field.
 # mypy is missing sentinel currently
 _UNSET: Any = object() if sys.version_info < (3, 15) else builtins.sentinel("_UNSET")  # type: ignore[attr-defined]
+
+
+_object_setattr = object.__setattr__
+_internal_assignment: ContextVar[tuple[int, str] | None] = ContextVar(
+    "packaging.requirements._internal_assignment", default=None
+)
+
+
+def _set_subclass_field(requirement: Requirement, name: str, value: object) -> None:
+    # Preserve a subclass's setter while letting it delegate this write to us.
+    token = _internal_assignment.set((id(requirement), name))
+    try:
+        setattr(requirement, name, value)
+    finally:
+        _internal_assignment.reset(token)
 
 
 class InvalidRequirement(ValueError):
@@ -134,6 +152,42 @@ class Requirement:
 
     __slots__ = ("extras", "marker", "name", "specifier", "url")
 
+    name: str
+    """The name of the requirement."""
+    url: str | None
+    """The URL to download the requirement from, or ``None``."""
+    extras: set[str]
+    """A set of extras that the requirement specifies."""
+    specifier: SpecifierSet
+    """A :class:`~.SpecifierSet` of the version specified by the requirement."""
+    marker: Marker | None
+    """A :class:`~.Marker` for the requirement, or ``None``."""
+
+    if not TYPE_CHECKING:  # pragma: no branch
+        # Let type checkers continue to reject unknown attributes.
+        def __setattr__(self, name: str, value: object) -> None:
+            if name in Requirement.__slots__ and _internal_assignment.get() != (
+                id(self),
+                name,
+            ):
+                warnings.warn(
+                    f"Setting Requirement.{name} is deprecated. "
+                    f"Use req = req.__replace__({name}=value).",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+            object.__setattr__(self, name, value)
+
+        def __delattr__(self, name: str) -> None:
+            if name in Requirement.__slots__:
+                warnings.warn(
+                    f"Deleting Requirement.{name} is deprecated. "
+                    "Use __replace__() to change fields.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+            object.__delattr__(self, name)
+
     def __init__(self, requirement_string: str) -> None:
         try:
             parsed = _parse_requirement(requirement_string)
@@ -142,27 +196,33 @@ class Requirement:
                 str(e), message=e.message, source=e.source, span=e.span
             ) from e
 
-        self.name: str = parsed.name
-        """The name of the requirement."""
-        self.url: str | None = parsed.url or None
-        """The URL to download the requirement from, or ``None``."""
-        self.extras: set[str] = set(parsed.extras)
-        """A set of extras that the requirement specifies."""
+        assign = (
+            _object_setattr
+            if type(self) is Requirement
+            or type(self).__setattr__ is Requirement.__setattr__
+            else _set_subclass_field
+        )
+        assign(self, "name", parsed.name)
+        assign(self, "url", parsed.url or None)
+        assign(self, "extras", set(parsed.extras))
+
         try:
-            self.specifier: SpecifierSet = (
+            specifier = (
                 SpecifierSet(parsed.specifier)
                 if isinstance(parsed.specifier, str)
                 else parsed.specifier
             )
-            """A :class:`~.SpecifierSet` of the version specified by the requirement."""
+            assign(self, "specifier", specifier)
         except InvalidSpecifier as e:
             raise InvalidRequirement(str(e)) from e
-        self.marker: Marker | None = None
-        """A :class:`~.Marker` for the requirement, or ``None``."""
+
+        assign(self, "marker", None)
         if parsed.marker is not None:
-            self.marker = Marker.__new__(Marker)
-            self.marker._markers = _normalize_extra_values(parsed.marker)
-            self.marker._serialized = None
+            assign(self, "marker", Marker.__new__(Marker))
+            # A subclass setter can supply a different marker.
+            marker = cast("Marker", self.marker)
+            marker._markers = _normalize_extra_values(parsed.marker)
+            marker._serialized = None
 
     def __replace__(
         self,
@@ -182,11 +242,13 @@ class Requirement:
         .. versionadded:: 26.4
         """
         tmp = Requirement.__new__(Requirement)
-        tmp.name = self.name if name is _UNSET else name
-        tmp.url = self.url if url is _UNSET else url or None
-        tmp.extras = self.extras if extras is _UNSET else extras
-        tmp.specifier = self.specifier if specifier is _UNSET else specifier
-        tmp.marker = self.marker if marker is _UNSET else marker
+        _object_setattr(tmp, "name", self.name if name is _UNSET else name)
+        _object_setattr(tmp, "url", self.url if url is _UNSET else url or None)
+        _object_setattr(tmp, "extras", self.extras if extras is _UNSET else extras)
+        _object_setattr(
+            tmp, "specifier", self.specifier if specifier is _UNSET else specifier
+        )
+        _object_setattr(tmp, "marker", self.marker if marker is _UNSET else marker)
 
         result = self.__class__(str(tmp))
         # A field that parses as something more than itself (for example
@@ -199,8 +261,16 @@ class Requirement:
             raise InvalidRequirement(
                 f"Replacement fields do not round-trip: {str(tmp)!r}"
             )
-        # Specifiers technically can be mutated, so deep copy needed
-        result.specifier = copy.deepcopy(tmp.specifier)
+
+        # Copy the specifier to isolate later changes to its prerelease policy.
+        spec = copy.deepcopy(tmp.specifier)
+        assign = (
+            _object_setattr
+            if type(result) is Requirement
+            or type(result).__setattr__ is Requirement.__setattr__
+            else _set_subclass_field
+        )
+        assign(result, "specifier", spec)
         return result
 
     def _iter_parts(self, name: str) -> Iterator[str]:
@@ -234,6 +304,12 @@ class Requirement:
         )
 
     def __setstate__(self, state: object) -> None:
+        assign = (
+            _object_setattr
+            if type(self) is Requirement
+            or type(self).__setattr__ is Requirement.__setattr__
+            else _set_subclass_field
+        )
         inner: object = None
         prereleases: bool | None = None
         if isinstance(state, str):
@@ -254,7 +330,7 @@ class Requirement:
         elif isinstance(state, dict) and state.keys() >= set(self.__slots__):
             # Old format (packaging <= 26.1, no __slots__): plain __dict__.
             for key in self.__slots__:
-                setattr(self, key, state[key])
+                assign(self, key, state[key])
             return
         else:
             raise TypeError(f"Cannot restore Requirement from {state!r}")
@@ -274,11 +350,12 @@ class Requirement:
             for spec, spec_prereleases in zip(specs, inner, strict=True):
                 spec._prereleases = spec_prereleases
         tmp.specifier._prereleases = prereleases
-        self.name = tmp.name
-        self.url = tmp.url
-        self.extras = tmp.extras
-        self.specifier = tmp.specifier
-        self.marker = tmp.marker
+
+        assign(self, "name", tmp.name)
+        assign(self, "url", tmp.url)
+        assign(self, "extras", tmp.extras)
+        assign(self, "specifier", tmp.specifier)
+        assign(self, "marker", tmp.marker)
 
     def __str__(self) -> str:
         return "".join(self._iter_parts(self.name))
