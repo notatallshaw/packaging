@@ -1355,6 +1355,75 @@ def test_replace_keeps_inner_specifier_prereleases(new_specifier: bool) -> None:
     assert all(a is not b for a, b in zip(r.specifier, spec, strict=True))
 
 
+def test_copy_isolates_dependency_edits() -> None:
+    original = Requirement('demo[fast]>=1; python_version >= "3.10"')
+    original.specifier.prereleases = False
+    next(iter(original.specifier)).prereleases = True
+
+    result = Requirement(original)
+    assert result == original
+    assert result.marker is original.marker
+    assert result.specifier.prereleases is False
+    assert next(iter(result.specifier)).prereleases is True
+
+    result.extras.clear()
+    result.marker = None
+    result.specifier.prereleases = True
+    next(iter(result.specifier)).prereleases = False
+
+    assert str(original) == 'demo[fast]>=1; python_version >= "3.10"'
+    assert original.specifier.prereleases is False
+    assert next(iter(original.specifier)).prereleases is True
+
+
+def test_copy_direct_url() -> None:
+    original = Requirement("demo @ https://example.org/demo-1.tar.gz")
+    assert Requirement(original).url == original.url
+
+
+def test_copy_requirement_into_subclass() -> None:
+    class Dependency(Requirement):
+        def __init__(self, value: str | Requirement, source: str) -> None:
+            super().__init__(value)
+            self.source = source
+
+    original = Dependency("demo[fast]", "first project")
+    copied = Dependency(original, "second project")
+    copied.extras.clear()
+
+    assert original.extras == {"fast"}
+    assert copied.name == "demo"
+    assert copied.source == "second project"
+
+
+def test_copy_preserves_custom_specifiers() -> None:
+    class CustomSet(SpecifierSet):
+        def __init__(self, text: str, blocked: set[str]) -> None:
+            super().__init__(text)
+            self.blocked = blocked
+
+        def __deepcopy__(self, memo: dict[int, object]) -> CustomSet:
+            result = CustomSet("", self.blocked.copy())
+            result.__setstate__(copy.deepcopy(self.__getstate__(), memo))
+            return result
+
+    class CustomClause(Specifier):
+        pass
+
+    original = Requirement("demo")
+    original.specifier = CustomSet(">=1", {"2"})
+    copied = Requirement(original).specifier
+    assert isinstance(copied, CustomSet)
+    assert copied.blocked == {"2"}
+    copied.blocked.clear()
+    assert original.specifier.blocked == {"2"}
+
+    original.specifier = SpecifierSet([CustomClause(">=1")])
+    clause = next(iter(Requirement(original).specifier))
+    assert isinstance(clause, CustomClause)
+    assert clause is not next(iter(original.specifier))
+
+
 def test_replace_keeps_subclass() -> None:
     class MyRequirement(Requirement):
         pass
