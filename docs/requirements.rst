@@ -69,6 +69,23 @@ Usage
     not have such rules, and the check incorrectly disallows valid requirement
     strings from being parsed.
 
+.. deprecated:: 26.5
+
+    Assigning or deleting fields on a ``Requirement`` will be removed in a
+    future release. Use ``__replace__()`` to make a requirement with the fields
+    you need. Use ``req = req.__replace__(extras=req.extras | {"bar"})``
+    to add an extra. In-place changes to ``req.extras`` still work during the
+    transition.
+
+    To enable prereleases, replace the requirement's specifier with a new one.
+
+    .. doctest::
+
+        >>> req = Requirement("name>=1")
+        >>> req = req.__replace__(specifier=req.specifier.__replace__(prereleases=True))
+        >>> list(req.specifier.filter(["1.1rc1", "1.1"]))
+        ['1.1rc1', '1.1']
+
 Reference
 ---------
 

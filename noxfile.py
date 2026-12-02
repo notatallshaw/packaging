@@ -141,6 +141,12 @@ def property_tests(session: nox.Session) -> None:
 PYTEST_910_CUTOFF = "2026-06-12 00:00:00Z"
 
 
+# These downstream suites treat the marker assignment warning as an error.
+_REQUIREMENT_MARKER_WARNING = (
+    "default:Setting Requirement.marker is deprecated:DeprecationWarning"
+)
+
+
 @dataclass(frozen=True)
 class Project:
     url: str
@@ -169,11 +175,18 @@ PROJECTS = {
         pytest_args=(
             "-k",
             "not test_editable_install and not test_editable_with_pyproject",
+            "-W",
+            _REQUIREMENT_MARKER_WARNING,
         ),
         date_limit=True,
     ),
     "pyproject_metadata": Project(
         "https://github.com/pypa/pyproject-metadata/archive/refs/tags/0.11.0.tar.gz",
+        # Keep testing metadata generation while the downstream release assigns markers.
+        pytest_args=(
+            "-W",
+            f"{_REQUIREMENT_MARKER_WARNING}:pyproject_metadata",
+        ),
         date_limit=True,
     ),
     "pip": Project(
@@ -245,6 +258,9 @@ PROJECTS = {
             "not integration",
             "--deselect=tests/tox_env/python/pip/test_req_file.py::"
             "test_provision_requirement_entry_cannot_change_lines[line-break]",
+            # Tox assigns markers while extracting and combining extras.
+            "-W",
+            f"{_REQUIREMENT_MARKER_WARNING}:tox.tox_env.python.virtual_env.package.util",
         ),
         # In CI, tox appends a pip-freeze line to command output, which several
         # output-asserting tests do not expect. Unset every variable its is_ci()

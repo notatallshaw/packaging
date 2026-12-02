@@ -1004,12 +1004,64 @@ class TestRequirementBehaviour:
         requirement = Requirement('demo; sys_platform == "linux"')
         original = str(requirement)
 
-        requirement.marker = Marker('sys_platform == "win32"')
+        with pytest.warns(DeprecationWarning, match=r"Requirement\.marker") as recorded:
+            requirement.marker = Marker('sys_platform == "win32"')
+
+        assert len(recorded) == 1
+        assert recorded[0].filename == __file__
 
         expected = Requirement('demo; sys_platform == "win32"')
         assert str(requirement) == str(expected)
         assert hash(requirement) == hash(expected)
         assert str(requirement) != original
+
+
+def test_requirement_delete_field_warns() -> None:
+    req = Requirement("demo")
+
+    with pytest.warns(DeprecationWarning, match=r"Requirement\.url") as recorded:
+        del req.url
+
+    assert len(recorded) == 1
+    assert recorded[0].filename == __file__
+    assert not hasattr(req, "url")
+
+
+def test_requirement_subclass_fields_are_mutable() -> None:
+    class CustomRequirement(Requirement):
+        label: str
+
+    req = CustomRequirement("demo")
+    req.label = "old"
+    req.label = "new"
+    assert req.label == "new"
+
+    del req.label
+    assert not hasattr(req, "label")
+
+
+def test_requirement_internal_writes_call_subclass_setter() -> None:
+    class NormalizedRequirement(Requirement):
+        def __setattr__(self, name: str, value: object) -> None:
+            if name == "name" and isinstance(value, str):
+                value = value.lower()
+            if name == "specifier" and isinstance(value, SpecifierSet):
+                value = value.__replace__(prereleases=True)
+            super().__setattr__(name, value)
+
+    req = NormalizedRequirement("Demo>=1")
+    copied = copy.copy(req)
+    replacement = req.__replace__(specifier=SpecifierSet(">=2", prereleases=False))
+
+    assert str(req) == str(copied) == "demo>=1"
+    assert list(copied.specifier.filter(["1.1rc1", "1.1"])) == ["1.1rc1", "1.1"]
+    assert str(replacement) == "demo>=2"
+    assert list(replacement.specifier.filter(["2.1rc1", "2.1"])) == ["2.1rc1", "2.1"]
+
+    with pytest.warns(DeprecationWarning, match=r"Requirement\.name"):
+        req.name = "Updated"
+
+    assert req.name == "updated"
 
 
 def test_requirement_slots() -> None:
@@ -1062,7 +1114,9 @@ def test_requirement_copy_preserves_inner_prereleases(
     roundtrip: Callable[[Requirement], Requirement],
 ) -> None:
     r = Requirement("demo")
-    r.specifier = SpecifierSet([Specifier(">=1", prereleases=True)])
+    with pytest.warns(DeprecationWarning, match=r"Requirement\.specifier"):
+        r.specifier = SpecifierSet([Specifier(">=1", prereleases=True)])
+
     loaded = roundtrip(r)
     assert list(loaded.specifier.filter(["1.1rc1", "1.1"])) == ["1.1rc1", "1.1"]
     assert loaded == r
@@ -1075,9 +1129,11 @@ def test_requirement_copy_preserves_inner_prereleases(
 def test_pickle_requirement_state() -> None:
     # The state holds only primitives, in canonical specifier order.
     r = Requirement("foo")
-    r.specifier = SpecifierSet(
-        [Specifier(">=1.0", prereleases=True), Specifier("<3")], prereleases=False
-    )
+    with pytest.warns(DeprecationWarning, match=r"Requirement\.specifier"):
+        r.specifier = SpecifierSet(
+            [Specifier(">=1.0", prereleases=True), Specifier("<3")], prereleases=False
+        )
+
     assert r.__getstate__() == ("foo<3,>=1.0", False, (None, True))
 
 
@@ -1346,7 +1402,9 @@ def test_replace_keeps_inner_specifier_prereleases(new_specifier: bool) -> None:
         r = Requirement("demo").__replace__(specifier=spec)
     else:
         orig = Requirement("demo")
-        orig.specifier = spec
+        with pytest.warns(DeprecationWarning, match=r"Requirement\.specifier"):
+            orig.specifier = spec
+
         r = orig.__replace__(name="other")
     assert list(r.specifier.filter(["1.1rc1", "1.1"])) == ["1.1rc1", "1.1"]
 
